@@ -1,0 +1,223 @@
+<!doctype html>
+<html lang="vi">
+<head>
+  <meta charset="utf-8">
+  <meta name="viewport" content="width=device-width, initial-scale=1">
+  <meta name="description" content="Phân tích lịch sử đơn hàng và gợi ý sản phẩm với dữ liệu Online Retail.">
+  <title>Online Retail · Phân tích mua hàng</title>
+  <link rel="stylesheet" href="{{ url_for('static', filename='style.css') }}">
+  <script src="{{ url_for('static', filename='app.js') }}" defer></script>
+</head>
+<body>
+  <a class="skip" href="#main">Đến nội dung</a>
+  <aside class="sidebar">
+    <div class="sidebar-heading">
+      <a class="brand" href="#tong-quan" aria-label="Online Retail · Tổng quan">
+        <span class="brand-icon" aria-hidden="true"><i></i><i></i><i></i></span>
+        <span><strong>Online Retail</strong><small>Phân tích giao dịch</small></span>
+      </a>
+      <a class="source-mobile" href="https://www.kaggle.com/datasets/carrie1/ecommerce-data" target="_blank" rel="noopener noreferrer">Nguồn Kaggle</a>
+    </div>
+    <nav aria-label="Các mục phân tích">
+      <a href="#tong-quan" data-nav="tong-quan"><span class="nav-icon" aria-hidden="true">▦</span>Tổng quan</a>
+      <a href="#thoi-diem" data-nav="thoi-diem"><span class="nav-icon" aria-hidden="true">◷</span>Thời điểm mua</a>
+      <a href="#mua-cung" data-nav="mua-cung"><span class="nav-icon" aria-hidden="true">⋈</span>Mua cùng nhau</a>
+      <a href="#goi-y" data-nav="goi-y"><span class="nav-icon" aria-hidden="true">✧</span>Gợi ý sản phẩm</a>
+    </nav>
+    <footer class="sidebar-source">
+      <span>DỮ LIỆU GIAO DỊCH</span>
+      <strong id="dataset-size">Online Retail</strong>
+      <small id="dataset-period">12/2010 – 12/2011</small>
+      <a href="https://www.kaggle.com/datasets/carrie1/ecommerce-data" target="_blank" rel="noopener noreferrer">Xem nguồn Kaggle</a>
+    </footer>
+  </aside>
+
+  <main id="main" tabindex="-1">
+    <header class="page-header">
+      <div>
+        <h1 id="page-title">Tổng quan mua hàng</h1>
+        <p id="page-description">Theo dõi số đơn, xu hướng theo tháng và các sản phẩm được mua nhiều nhất.</p>
+      </div>
+      <span class="currency">Đơn vị tiền tệ <strong>GBP</strong></span>
+    </header>
+
+    <form class="card scope" id="scope-form">
+      <label class="country-field">Quốc gia<select id="country" name="country"><option value="">Tất cả quốc gia</option></select></label>
+      <label>Từ ngày<input id="start" name="start" class="date-input" type="text" placeholder="dd/mm/yyyy" maxlength="10" required></label>
+      <label>Đến ngày<input id="end" name="end" class="date-input" type="text" placeholder="dd/mm/yyyy" maxlength="10" required></label>
+      <div class="scope-actions">
+        <button type="submit" id="apply" class="primary">Áp dụng</button>
+        <button type="button" id="reset" class="quiet">Đặt lại</button>
+      </div>
+    </form>
+    <p id="status" class="status" role="status">Đang đọc dữ liệu giao dịch…</p>
+
+    <section data-page="tong-quan" hidden>
+      <div class="metrics">
+        <article class="card metric"><span>Đơn hàng</span><strong id="orders">–</strong><small>Hóa đơn riêng biệt</small></article>
+        <article class="card metric"><span>Sản phẩm</span><strong id="products">–</strong><small>Mã hàng khác nhau</small></article>
+        <article class="card metric"><span>Khách hàng</span><strong id="customers">–</strong><small>Khách có mã định danh</small></article>
+        <article class="card metric"><span>Giá trị hàng bán</span><strong id="value">–</strong><small>Trên các dòng bán còn lại</small></article>
+      </div>
+      <div class="overview-grid">
+        <article class="card chart-card month-card">
+          <header><h2>Số đơn theo tháng</h2><p id="month-summary">Số hóa đơn phát sinh trong mỗi tháng</p></header>
+          <div class="chart" id="month-chart" role="img" aria-labelledby="month-summary"><canvas></canvas><output class="chart-tip" hidden></output></div>
+          <p class="chart-foot">Tháng ở ranh giới bộ lọc có thể thiếu ngày.</p>
+        </article>
+        <article class="card chart-card weekly-card">
+          <header><h2>Đơn theo thứ</h2><p id="weekday-summary">Phân bố theo ngày trong tuần</p></header>
+          <div class="week-list" id="week-bars"></div>
+        </article>
+      </div>
+      <article class="card table-card">
+        <header class="card-head">
+          <div><h2>20 sản phẩm dẫn đầu</h2><p id="product-comparison">Chọn tên sản phẩm để xem chi tiết.</p></div>
+          <label class="inline-label">Xếp theo<select id="product-metric"><option value="orders">Số đơn</option><option value="units">Số lượng bán</option><option value="growth" id="product-growth" disabled>Mức tăng tỷ lệ đơn</option></select></label>
+        </header>
+        <div class="table-scroll" tabindex="0" aria-label="Bảng sản phẩm dẫn đầu">
+          <table class="wide-table"><thead><tr><th scope="col">Hạng</th><th scope="col">Sản phẩm</th><th scope="col">Mã hàng</th><th scope="col" class="num">Số đơn</th><th scope="col" class="num">Số lượng</th><th scope="col" class="num">Tỷ lệ đơn</th><th scope="col" class="num">So với kỳ trước (điểm %)</th></tr></thead><tbody id="product-rows"></tbody></table>
+        </div>
+      </article>
+    </section>
+
+    <section data-page="san-pham" hidden>
+      <a class="guide-link detail-back" href="#tong-quan">← Về bảng sản phẩm</a>
+      <p id="detail-status" class="status" role="status"></p>
+      <div id="detail-content" hidden>
+        <div class="metrics detail-metrics">
+          <article class="card metric"><span>Số đơn có sản phẩm</span><strong id="detail-orders"></strong></article>
+          <article class="card metric"><span>Số lượng bán</span><strong id="detail-units"></strong></article>
+          <article class="card metric"><span>Giá trị hàng bán</span><strong id="detail-value"></strong></article>
+        </div>
+        <article class="card table-card time-card">
+          <header class="card-head"><div><h2>So sánh với kỳ trước</h2><p id="detail-comparison-note"></p></div></header>
+          <div class="table-scroll" tabindex="0" aria-label="So sánh hai kỳ của sản phẩm">
+            <table><thead><tr><th scope="col">Kỳ</th><th scope="col" class="num">Số đơn có sản phẩm</th><th scope="col" class="num">Tổng số đơn</th><th scope="col" class="num">Tỷ lệ đơn</th></tr></thead><tbody id="detail-comparison-rows"></tbody></table>
+          </div>
+        </article>
+        <article class="card chart-card time-card">
+          <header class="detail-chart-head">
+            <div><h2 id="detail-chart-title">Xu hướng theo tuần</h2><p>Tuần bắt đầu vào thứ Hai. Tuần đầu và cuối có thể thiếu ngày.</p></div>
+            <label class="inline-label">Hiển thị<select id="detail-metric"><option value="orders">Số đơn</option><option value="units">Số lượng</option><option value="value">Giá trị bán</option></select></label>
+          </header>
+          <div class="chart tall-chart" id="detail-chart" role="img" aria-labelledby="detail-chart-title"><canvas></canvas><output class="chart-tip" hidden></output></div>
+          <details class="detail-week-table">
+            <summary>Xem số liệu từng tuần</summary>
+            <div class="table-scroll" tabindex="0" aria-label="Số liệu theo tuần">
+              <table><thead><tr><th scope="col">Khoảng ngày</th><th scope="col" class="num">Số đơn</th><th scope="col" class="num">Số lượng</th><th scope="col" class="num">Giá trị bán</th></tr></thead><tbody id="detail-week-rows"></tbody></table>
+            </div>
+          </details>
+        </article>
+        <article class="card table-card">
+          <header class="card-head"><div><h2>Thường mua kèm</h2><p>Tối đa 5 gợi ý, mỗi cặp xuất hiện trong ít nhất 5 đơn.</p></div></header>
+          <div class="table-scroll" tabindex="0" aria-label="Sản phẩm thường mua kèm">
+            <table><thead><tr><th scope="col">Sản phẩm</th><th scope="col" class="num">Mua cùng / có sản phẩm gốc</th><th scope="col" class="num">Confidence</th><th scope="col" class="num">Lift</th></tr></thead><tbody id="detail-related-rows"></tbody></table>
+          </div>
+        </article>
+      </div>
+    </section>
+
+    <section data-page="thoi-diem" hidden>
+      <article class="card chart-card time-card">
+        <header><h2>Số đơn theo giờ</h2><p id="hour-summary">Các khung giờ đặt hàng trong ngày</p></header>
+        <div class="chart tall-chart" id="hour-chart" role="img" aria-labelledby="hour-summary"><canvas></canvas><output class="chart-tip" hidden></output></div>
+        <p class="chart-foot">Giờ theo thời điểm ghi trên hóa đơn. Mỗi hóa đơn được đếm một lần.</p>
+      </article>
+      <article class="card chart-card time-card">
+        <header><h2>Số đơn theo ngày trong tuần</h2><p id="day-summary">Tổng số đơn vào mỗi thứ trong tuần</p></header>
+        <div class="chart tall-chart" id="day-chart" role="img" aria-labelledby="day-summary"><canvas></canvas><output class="chart-tip" hidden></output></div>
+      </article>
+    </section>
+
+    <section data-page="mua-cung" hidden>
+      <article class="card table-card">
+        <header class="card-head">
+          <div><h2>Cặp sản phẩm dẫn đầu</h2><p id="pair-count">Xếp theo số đơn có cả hai sản phẩm.</p></div>
+          <div class="pair-controls">
+            <label class="inline-label">Số đơn mua cùng tối thiểu<input id="pair-minimum" type="number" min="1" step="1" value="20"></label>
+            <a class="guide-link" href="#cach-tinh">Xem cách tính</a>
+          </div>
+        </header>
+        <div class="table-scroll" tabindex="0" aria-label="Bảng sản phẩm mua cùng">
+          <table class="wide-table"><thead><tr><th scope="col">Sản phẩm A</th><th scope="col">Sản phẩm B</th><th scope="col" class="num">Đơn mua cùng</th><th scope="col" class="num">Support</th><th scope="col" class="num">Confidence A → B</th><th scope="col" class="num">Lift</th></tr></thead><tbody id="pair-rows"></tbody></table>
+        </div>
+      </article>
+      <article class="card metric-guide" aria-labelledby="cach-tinh">
+        <h2 id="cach-tinh" tabindex="-1">Cách tính Support, Confidence và Lift</h2>
+        {% if example %}
+        <p>Ví dụ cặp <strong>{{ example.pair.first }}</strong> và <strong>{{ example.pair.second }}</strong> trên toàn bộ dữ liệu đã làm sạch. Cả hai cùng xuất hiện trong <strong>{{ example.pair.together|vi_number }} trên {{ example.total|vi_number }} đơn</strong>. Mỗi hóa đơn được đếm một lần.</p>
+        <dl class="example-products">
+          <div><dt>A · {{ example.pair.first }}</dt><dd>{{ example.name_a }} · {{ example.orders_a|vi_number }} đơn</dd></div>
+          <div><dt>B · {{ example.pair.second }}</dt><dd>{{ example.name_b }} · {{ example.orders_b|vi_number }} đơn</dd></div>
+        </dl>
+        {% endif %}
+        <dl class="definitions">
+          <div>
+            <dt>Support</dt>
+            <dd>Số đơn có cả A và B ÷ tổng số đơn.</dd>
+            {% if example %}
+            <dd class="worked-calculation">{{ example.pair.together|vi_number }} ÷ {{ example.total|vi_number }} ≈ <strong>{{ (example.pair.support * 100)|vi_number(2) }}%</strong></dd>
+            <dd>Đây là tỷ lệ đơn có cả hai sản phẩm trong toàn bộ dữ liệu.</dd>
+            {% endif %}
+          </div>
+          <div>
+            <dt>Confidence A → B</dt>
+            <dd>Số đơn có cả A và B ÷ số đơn có A.</dd>
+            {% if example %}
+            <dd class="worked-calculation">{{ example.pair.together|vi_number }} ÷ {{ example.orders_a|vi_number }} ≈ <strong>{{ (example.pair.confidence * 100)|vi_number(2) }}%</strong></dd>
+            <dd>Trong 100 đơn có túi hồng, khoảng {{ (example.pair.confidence * 100)|vi_number }} đơn cũng có túi đỏ.</dd>
+            {% endif %}
+          </div>
+          <div>
+            <dt>Lift</dt>
+            <dd>Confidence A → B ÷ tỷ lệ đơn có B trong toàn bộ dữ liệu.</dd>
+            {% if example %}
+            <dd class="worked-calculation">({{ example.pair.together|vi_number }} ÷ {{ example.orders_a|vi_number }}) ÷ ({{ example.orders_b|vi_number }} ÷ {{ example.total|vi_number }}) ≈ <strong>{{ example.pair.lift|vi_number(2) }}</strong></dd>
+            <dd>Tỷ lệ có túi đỏ trong các đơn chứa túi hồng cao gấp {{ example.pair.lift|vi_number(2) }} lần tỷ lệ có túi đỏ trong toàn bộ đơn hàng.</dd>
+            {% else %}
+            <dd>Lift trên 1 nghĩa là hai món xuất hiện cùng nhau nhiều hơn mức kỳ vọng khi mua độc lập.</dd>
+            {% endif %}
+          </div>
+        </dl>
+        <p class="guide-note">Ứng dụng xếp hạng gợi ý theo Confidence của chiều từ sản phẩm đang xét đến sản phẩm được đề xuất.</p>
+      </article>
+    </section>
+
+    <section data-page="goi-y" hidden>
+      <form class="card recommend-card" id="recommend-form">
+        <fieldset class="mode">
+          <legend>Cách gợi ý</legend>
+          <label><input type="radio" name="mode" value="basket" checked>Theo giỏ hàng</label>
+          <label><input type="radio" name="mode" value="customer">Theo khách hàng</label>
+        </fieldset>
+        <div id="basket-panel" class="recommend-input">
+          <label for="product-search">Tìm sản phẩm theo tên hoặc mã</label>
+          <input id="product-search" type="search" placeholder="Ví dụ 85123A hoặc JUMBO BAG" autocomplete="off" aria-controls="search-results">
+          <div id="search-results" class="search-results" aria-label="Sản phẩm tìm thấy" hidden></div>
+          <div id="basket" class="basket" aria-label="Sản phẩm trong giỏ"></div>
+        </div>
+        <div id="customer-panel" class="recommend-input" hidden>
+          <label for="customer-input">Mã khách hàng</label>
+          <input type="text" inputmode="numeric" id="customer-input" autocomplete="off" list="customer-list" placeholder="Ví dụ 17850">
+          <datalist id="customer-list"></datalist>
+          <p id="history" class="secondary" role="status"></p>
+        </div>
+        <div class="recommend-actions">
+          <label>Số đơn mua cùng tối thiểu<input id="recommend-minimum" type="number" min="1" step="1" value="5" required></label>
+          <button type="submit" class="primary" id="recommend-button">Xem gợi ý</button>
+        </div>
+      </form>
+      <article class="card table-card">
+        <header class="card-head">
+          <div><h2>Sản phẩm đề xuất</h2><p id="recommend-note" role="status">Gợi ý dựa trên tần suất mua kèm trong dữ liệu.</p></div>
+          <a class="guide-link" href="#cach-tinh">Xem cách tính</a>
+        </header>
+        <div class="table-scroll" tabindex="0" aria-label="Bảng kết quả gợi ý">
+          <table class="wide-table"><thead><tr><th scope="col">Sản phẩm đề xuất</th><th scope="col">Món làm căn cứ</th><th scope="col" class="num">Mua cùng / có món căn cứ</th><th scope="col" class="num">Confidence</th><th scope="col" class="num">Lift</th></tr></thead><tbody id="recommend-rows"></tbody></table>
+        </div>
+      </article>
+    </section>
+  </main>
+</body>
+</html>
