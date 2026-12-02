@@ -17,6 +17,8 @@ class RetailData:
     names: dict[str, str]
     raw_count: int
     matched_cancellations: int
+    partial_return_lines: int = 0
+    unmatched_returns: int = 0
 
     @property
     def countries(self):
@@ -29,6 +31,7 @@ class RetailData:
 
     def sales_in_scope(self, start, end, country):
         dates = self.lines["InvoiceDate"]
+        # Dùng đầu ngày kế tiếp làm mốc trên để lấy đủ giao dịch của ngày kết thúc.
         mask = (dates >= start) & (dates < end + pd.Timedelta(days=1))
         if country is not None:
             mask &= self.lines["Country"].eq(country)
@@ -36,33 +39,55 @@ class RetailData:
 
 
 def matched_sales(lines, sales):
-    keys = ["CustomerID", "StockCode", "Quantity", "UnitPrice"]
+    keys = ["CustomerID", "StockCode", "UnitPrice"]
+    # Hóa đơn bắt đầu bằng C có số lượng âm. Đổi dấu để so với số lượng đã bán.
     cancelled = lines.loc[
         lines["InvoiceNo"].str.fullmatch(r"C\d{6}", case=False, na=False)
-        & lines["CustomerID"].notna() & lines["InvoiceDate"].notna()
-        & lines["Quantity"].lt(0) & lines["UnitPrice"].gt(0),
-        [*keys, "InvoiceDate", "InvoiceNo"],
+        & lines["Quantity"].lt(0) & np.isfinite(lines["Quantity"])
+        & lines["UnitPrice"].gt(0) & np.isfinite(lines["UnitPrice"]),
+        [*keys, "Quantity", "InvoiceDate", "InvoiceNo"],
     ].drop_duplicates()
+    usable = cancelled["CustomerID"].notna() & cancelled["InvoiceDate"].notna()
+    unmatched = int((~usable).sum())
+    cancelled = cancelled.loc[usable]
     cancelled["Quantity"] = -cancelled["Quantity"]
     possible = pd.MultiIndex.from_frame(cancelled[keys])
-    candidates = sales.loc[sales["CustomerID"].notna(), [*keys, "InvoiceDate"]]
+    candidates = sales.loc[sales["CustomerID"].notna(), [*keys, "Quantity", "InvoiceDate"]]
     candidates = candidates.loc[pd.MultiIndex.from_frame(candidates[keys]).isin(possible)]
     events = pd.concat([candidates.assign(Cancelled=False), cancelled.assign(Cancelled=True)])
     events = events.sort_index().sort_values("InvoiceDate", kind="stable")
 
-    # One cancellation reverses the latest matching sale that has not already been reversed.
-    outstanding = defaultdict(list)
-    reversed_rows = []
+    # Chỉ dùng số lượng còn lại của các lần bán trước đó cùng khách, mã hàng và giá.
+    outstanding = defaultdict(dict)
+    adjustments = {}
     for row in events.itertuples():
-        key = (row.CustomerID, row.StockCode, row.Quantity, row.UnitPrice)
+        key = (row.CustomerID, row.StockCode, row.UnitPrice)
+        available = outstanding[key]
         if not row.Cancelled:
-            outstanding[key].append(row.Index)
-        elif outstanding[key]:
-            reversed_rows.append(outstanding[key].pop())
-    return reversed_rows
+            available[row.Index] = row.Quantity
+            continue
+        remaining = row.Quantity
+        if sum(available.values()) < remaining:
+            unmatched += 1
+            continue
+
+        # Ưu tiên khớp nguyên dòng như trước. Nếu cần, trừ dần từ lần bán gần nhất.
+        exact = next((index for index in reversed(available) if available[index] == remaining), None)
+        candidate_indices = [exact] if exact is not None else list(reversed(available))
+        for index in candidate_indices:
+            used = min(available[index], remaining)
+            available[index] -= used
+            adjustments[index] = available[index]
+            remaining -= used
+            if available[index] == 0:
+                del available[index]
+            if remaining == 0:
+                break
+    return adjustments, unmatched
 
 
 def load_data(path=DATA_PATH, *, through=None):
+    # Đọc mã dưới dạng chuỗi để giữ nguyên cách biểu diễn và các số 0 ở đầu.
     text_columns = ["InvoiceNo", "StockCode", "Description", "InvoiceDate", "CustomerID", "Country"]
     lines = pd.read_csv(path, encoding="cp1252", dtype={column: "string" for column in text_columns})
     for column in text_columns:
@@ -70,12 +95,14 @@ def load_data(path=DATA_PATH, *, through=None):
     lines["StockCode"] = lines["StockCode"].str.upper()
     lines["CustomerID"] = lines["CustomerID"].str.replace(r"\.0$", "", regex=True)
     lines["InvoiceDate"] = pd.to_datetime(lines["InvoiceDate"], format="%m/%d/%Y %H:%M", errors="coerce")
+    # Khi đánh giá gợi ý, cắt dữ liệu trước khi đối chiếu để đơn hủy sau mốc không ảnh hưởng tập huấn luyện.
     if through is not None:
         lines = lines.loc[lines["InvoiceDate"].lt(through + pd.Timedelta(days=1))].copy()
     raw_count = len(lines)
     for column in ("Quantity", "UnitPrice"):
         lines[column] = pd.to_numeric(lines[column], errors="coerce")
 
+    # Chọn dòng bán hợp lệ. Giữ đơn thiếu mã khách để vẫn đếm được hóa đơn và cặp sản phẩm.
     valid = lines["InvoiceNo"].str.fullmatch(r"\d{6}", na=False)
     codes = lines["StockCode"].fillna("")
     valid &= codes.ne("") & ~codes.isin(NON_PRODUCT_CODES) & ~codes.str.startswith("GIFT_")
@@ -84,16 +111,20 @@ def load_data(path=DATA_PATH, *, through=None):
     valid &= lines["Quantity"].gt(0) & np.isfinite(lines["Quantity"])
     valid &= lines["UnitPrice"].gt(0) & np.isfinite(lines["UnitPrice"])
     sales = lines.loc[valid].drop_duplicates()
-    reversals = matched_sales(lines, sales)
-    lines = sales.drop(index=reversals).reset_index(drop=True)
+    # Dò đơn hủy từ dữ liệu đã chuẩn hóa rồi gỡ những dòng bán khớp khỏi tập đã lọc.
+    adjustments, unmatched = matched_sales(lines, sales)
+    remaining = pd.Series(adjustments, dtype=sales["Quantity"].dtype)
+    sales.loc[remaining.index, "Quantity"] = remaining
+    lines = sales.loc[sales["Quantity"].gt(0)].reset_index(drop=True)
     if lines.empty:
         raise ValueError("Tệp dữ liệu không có giao dịch hợp lệ.")
 
     lines["Value"] = lines["Quantity"] * lines["UnitPrice"]
+    # Một mã có thể có nhiều mô tả. Dùng mô tả xuất hiện nhiều nhất làm tên hiển thị.
     descriptions = lines.groupby(["StockCode", "Description"]).size().reset_index(name="Count")
     canonical = descriptions.sort_values(["Count", "Description"], ascending=[False, True])
     names = canonical.drop_duplicates("StockCode").set_index("StockCode")["Description"].to_dict()
-    return RetailData(lines, names, raw_count, len(reversals))
+    return RetailData(lines, names, raw_count, int(remaining.eq(0).sum()), int(remaining.gt(0).sum()), unmatched)
 
 
 @dataclass(frozen=True)
@@ -114,6 +145,7 @@ class PurchaseAnalysis:
         self.end = end
         self.country = country
         self.lines = data.sales_in_scope(start, end, country)
+        # Mỗi hóa đơn có thể có nhiều dòng hàng. Lấy thời điểm sớm nhất để chỉ đếm một lần.
         self.invoices = self.lines.groupby("InvoiceNo")["InvoiceDate"].min()
         self.order_count = len(self.invoices)
         self.customer_count = self.lines["CustomerID"].nunique()
@@ -123,27 +155,39 @@ class PurchaseAnalysis:
         self.products = self.products.sort_values(["orders", "units", "StockCode"], ascending=[False, False, True])
         self.customers = sorted(self.lines["CustomerID"].dropna().unique())
 
-        # Each invoice contributes one observation per distinct item, regardless of units.
+        # Ma trận giỏ hàng có một ô 1 cho mỗi cặp hóa đơn và mã sản phẩm, bất kể số lượng.
         basket = self.lines[["InvoiceNo", "StockCode"]].drop_duplicates()
         invoice_rows, _ = pd.factorize(basket["InvoiceNo"], sort=True)
         product_cols, self.codes = pd.factorize(basket["StockCode"], sort=True)
-        incidence = csr_matrix(
+        self.incidence = csr_matrix(
             (np.ones(len(basket), dtype=np.int32), (invoice_rows, product_cols)),
             shape=(self.order_count, len(self.codes)),
         )
-        self.together = (incidence.T @ incidence).tocsr()
+        # Tích A.T @ A đếm số hóa đơn chứa cả hai mã. Đường chéo là số hóa đơn chứa từng mã.
+        self.together = (self.incidence.T @ self.incidence).tocsr()
         self.code_index = {code: index for index, code in enumerate(self.codes)}
         self.frequencies = self.together.diagonal()
 
     def time_counts(self):
+        # Điền 0 cho tháng, thứ hoặc giờ vắng đơn để biểu đồ vẫn có đủ các mốc.
         months = pd.period_range(self.start, self.end, freq="M")
         monthly = self.invoices.dt.to_period("M").value_counts().reindex(months, fill_value=0)
         weekly = self.invoices.dt.dayofweek.value_counts().reindex(range(7), fill_value=0)
         hourly = self.invoices.dt.hour.value_counts().reindex(range(24), fill_value=0)
         return monthly, weekly, hourly
 
+    def daily_counts(self):
+        days = pd.date_range(self.start, self.end, freq="D")
+        return self.invoices.dt.normalize().value_counts().reindex(days, fill_value=0)
+
+    def hour_heatmap(self):
+        # Mỗi hóa đơn đi vào một ô trong lưới 7 thứ và 24 giờ.
+        indices = self.invoices.dt.dayofweek * 24 + self.invoices.dt.hour
+        return np.bincount(indices.astype(int), minlength=7 * 24).reshape(7, 24)
+
     def product_details(self, code):
         lines = self.lines.loc[self.lines["StockCode"].eq(code)]
+        # Gom theo tuần thứ Hai đến Chủ nhật bằng thời điểm hóa đơn. Giữ cả tuần có 0 đơn.
         weeks = pd.period_range(self.start, self.end, freq="W-SUN")
         invoice_weeks = self.invoices.reindex(lines["InvoiceNo"]).dt.to_period("W-SUN").set_axis(lines.index)
         weekly = lines.groupby(invoice_weeks).agg(
@@ -155,6 +199,7 @@ class PurchaseAnalysis:
             "orders": int(lines["InvoiceNo"].nunique()),
             "units": int(lines["Quantity"].sum()),
             "value": float(lines["Value"].sum()),
+            # Giới hạn ngày hiển thị của tuần đầu và cuối theo phạm vi bộ lọc.
             "weeks": [
                 {
                     "start": max(period.start_time, self.start).date().isoformat(),
@@ -169,6 +214,7 @@ class PurchaseAnalysis:
         frequency_a = int(self.frequencies[first])
         frequency_b = int(self.frequencies[second])
         count = int(count)
+        # Confidence lấy số đơn mua cùng chia số đơn có món gốc. Lift so tỷ lệ đó với tỷ lệ chung của món thứ hai.
         confidence = count / frequency_a
         return Pair(
             self.codes[first], self.codes[second], count, frequency_a, count / self.order_count,
@@ -200,8 +246,8 @@ class PurchaseAnalysis:
             neighbors = self.together.getrow(first)
             eligible = (neighbors.data >= min_orders) & ~np.isin(neighbors.indices, unavailable)
             columns, counts = neighbors.indices[eligible], neighbors.data[eligible]
-            # For one seed, count determines confidence and lower target frequency breaks lift ties.
-            # A product ranked beyond the limit for that seed already has enough better alternatives.
+            # Với một món gốc, xếp theo số đơn mua cùng. Khi bằng nhau, món ít phổ biến hơn có Lift cao hơn.
+            # Mỗi món gốc chỉ cần góp tối đa limit ứng viên vì các món sau đã có đủ món xếp trên.
             order = np.lexsort((columns, self.frequencies[columns], -counts))[:limit]
             for index in order:
                 candidate = self.pair(first, columns[index], counts[index])

@@ -11,14 +11,17 @@ const weekdays = ['Thứ 2', 'Thứ 3', 'Thứ 4', 'Thứ 5', 'Thứ 6', 'Thứ 
 const hours = Array.from({ length: 24 }, (_, hour) => `${String(hour).padStart(2, '0')}h`);
 const views = {
   'tong-quan': ['Tổng quan mua hàng', 'Theo dõi số đơn, xu hướng theo tháng và các sản phẩm được mua nhiều nhất.'],
+  'don-hang': ['Đơn hàng và mua lại', 'Xem đặc trưng đơn, danh mục sản phẩm và hành vi mua lại theo bộ lọc.'],
   'san-pham': ['Chi tiết sản phẩm', 'Xem xu hướng theo tuần và các sản phẩm thường mua kèm.'],
   'thoi-diem': ['Thời điểm mua hàng', 'So sánh số đơn theo giờ và theo ngày trong tuần.'],
   'mua-cung': ['Sản phẩm thường mua cùng nhau', 'Tìm những cặp xuất hiện trong cùng một hóa đơn.'],
   'goi-y': ['Gợi ý sản phẩm', 'Tìm sản phẩm mua kèm theo giỏ hàng hoặc theo lịch sử của một khách hàng.'],
+  'phan-cum': ['Phân cụm khách hàng', 'Khám phá các nhóm khách có hành vi mua hàng tương tự theo RFM.'],
 };
 const state = {
   data: null, products: new Map(), basket: [], view: null,
   productCode: null, detail: null, detailRequest: null, recommendationRequest: null,
+  clusterData: null, clusterRequest: null,
 };
 
 function element(tag, value = '', className = '') {
@@ -77,7 +80,11 @@ function showPage() {
   } else if (changed || view === 'mua-cung') {
     window.scrollTo(0, 0);
   }
-  if (changed) loadProductDetail();
+  if (changed) {
+    loadProductDetail();
+    loadCustomerClusters();
+    refreshInsights();
+  }
 }
 
 async function getJSON(path, params, signal) {
@@ -100,6 +107,7 @@ async function loadScope(parameters = new URLSearchParams()) {
   state.recommendationRequest?.abort();
   message('status', firstLoad ? 'Đang đọc dữ liệu giao dịch…' : 'Đang áp dụng bộ lọc…');
   try {
+    // API tính số liệu theo bộ lọc. Lưu kết quả để cập nhật biểu đồ và bảng cùng lúc.
     const data = await getJSON('/api/analysis', parameters);
     state.data = data;
     state.products = new Map(data.products.map((product) => [product.code, product]));
@@ -120,6 +128,7 @@ async function loadScope(parameters = new URLSearchParams()) {
     if (firstLoad && window.location.hash === '#cach-tinh') $('cach-tinh').scrollIntoView();
   } catch (error) {
     message('status', error.message, true);
+    if (!state.data && state.view === 'phan-cum') message('cluster-status', error.message, true);
   } finally {
     $('apply').disabled = $('reset').disabled = $('recommend-button').disabled = false;
   }
@@ -168,6 +177,7 @@ function renderProducts() {
   const selector = $('product-metric');
   $('product-growth').disabled = !comparable;
   if (!comparable && selector.value === 'growth') selector.value = 'orders';
+  // Mỗi kỳ dùng tổng số hóa đơn của kỳ đó. Hiệu hai tỷ lệ nhân 100 ra điểm phần trăm.
   const growth = (product) => product.orders / metrics.orders - product.previous_orders / previous.orders;
   const note = previous
     ? `Kỳ trước ${periodLabel(previous)}. Tỷ lệ đơn = số đơn có sản phẩm / tổng số đơn.`
@@ -189,6 +199,8 @@ function renderProducts() {
     ]);
   });
   table('product-rows', rows, 7, 'Không có sản phẩm trong phạm vi này.');
+  if (selector.value === 'growth') renderProductRanking(products, (product) => growth(product) * 100, (amount) => `${signed.format(amount)} đpt`);
+  else renderProductRanking(products, (product) => product[selector.value], integer);
 }
 
 async function loadProductDetail() {
@@ -218,6 +230,7 @@ async function loadProductDetail() {
 function renderProductDetail() {
   const detail = state.detail;
   $('page-title').textContent = detail.name;
+  $('page-description').textContent = `Mã hàng ${detail.code} · ${detail.category} (suy ra từ mô tả)`;
   message('detail-status', detail.orders ? '' : 'Sản phẩm chưa xuất hiện trong các đơn của bộ lọc này.');
   $('detail-orders').textContent = integer(detail.orders);
   $('detail-units').textContent = integer(detail.units);
@@ -256,9 +269,80 @@ function renderProductComparison({ orders, scope_orders: total, previous }) {
   ])), 4, 'Không có dữ liệu để so sánh.');
 }
 
+async function loadCustomerClusters() {
+  state.clusterRequest?.abort();
+  state.clusterRequest = null;
+  if (state.view !== 'phan-cum') return;
+
+  state.clusterData = null;
+  $('cluster-content').hidden = true;
+  message('cluster-status', 'Đang tính phân cụm khách hàng…');
+  if (!state.data) return;
+
+  // Chỉ tính cụm khi mở mục này. Hủy yêu cầu cũ để kết quả luôn khớp bộ lọc đang áp dụng.
+  const controller = new AbortController();
+  state.clusterRequest = controller;
+  const query = scopeParameters(state.data.scope);
+  try {
+    const data = await getJSON('/api/customer-clusters', query, controller.signal);
+    if (state.clusterRequest !== controller) return;
+    state.clusterData = data;
+    if (!data.customers.length) {
+      message('cluster-status', 'Không có khách hàng có mã trong bộ lọc này.');
+      return;
+    }
+    $('cluster-download').href = `/api/customer-clusters.csv?${query}`;
+    renderCustomerClusters();
+    $('cluster-content').hidden = false;
+  } catch (error) {
+    if (state.clusterRequest === controller) message('cluster-status', error.message, true);
+  }
+}
+
+function renderCustomerClusters() {
+  const { reference_date: reference, clusters, customers } = state.clusterData;
+  const total = customers.length;
+  message('cluster-status', `${integer(total)} khách có mã · ${integer(clusters.length)} cụm · Mốc tính ${dateLabel(reference)}`);
+  const label = (id) => `Cụm ${id}`;
+  table('cluster-rows', clusters.map((group) => row([
+    element('td', label(group.cluster)), numeric(integer(group.customers)), numeric(number.format(group.recency)),
+    numeric(number.format(group.frequency)), numeric(currency(group.monetary)),
+  ])), 5, 'Không có cụm trong bộ lọc.');
+  $('cluster-bars').replaceChildren(...clusters.map((group) => {
+    const share = group.customers / total;
+    const item = element('li', '', 'week-row');
+    const track = element('span', '', 'track');
+    const bar = element('span');
+    bar.style.width = `${share * 100}%`;
+    track.setAttribute('aria-hidden', 'true');
+    track.append(bar);
+    item.append(element('span', label(group.cluster)), track, element('span', percent.format(share), 'week-value'));
+    return item;
+  }));
+  $('cluster-filter').replaceChildren(new Option('Tất cả cụm', ''), ...clusters.map((group) => new Option(label(group.cluster), group.cluster)));
+  renderClusterCustomers();
+}
+
+function renderClusterCustomers() {
+  if (!state.clusterData) return;
+  const cluster = Number($('cluster-filter').value);
+  const query = $('cluster-customer-search').value.trim();
+  const matches = state.clusterData.customers.filter((profile) => (
+    (!cluster || profile.cluster === cluster) && profile.customer.startsWith(query)
+  ));
+  const visible = matches.slice(0, 25);
+  message('cluster-customer-status', `Hiển thị ${integer(visible.length)} / ${integer(matches.length)} khách phù hợp.`);
+  table('cluster-customer-rows', visible.map((profile) => row([
+    element('td', profile.customer, 'table-code'), element('td', `Cụm ${profile.cluster}`),
+    element('td', dateLabel(profile.last_purchase)), numeric(integer(profile.recency)),
+    numeric(integer(profile.frequency)), numeric(currency(profile.monetary)),
+  ])), 6, 'Không tìm thấy mã khách phù hợp.');
+}
+
 function renderDetailChart() {
   if (!state.detail) return;
   const select = $('detail-metric');
+  // Dùng cùng các tuần, chỉ đổi cột số liệu và đơn vị khi người dùng chọn chỉ số khác.
   const key = select.value;
   $('detail-chart-title').textContent = `${select.selectedOptions[0].textContent} theo tuần`;
   const weeks = state.detail.weeks;
@@ -296,8 +380,10 @@ function renderAnalysis() {
   for (const key of ['orders', 'products', 'customers']) $(key).textContent = integer(metrics[key]);
   $('value').textContent = currency(metrics.value);
   $('month-summary').textContent = peakText(times.monthly, times.months.map((month) => `Tháng ${month}`));
+  $('daily-summary').textContent = peakText(times.daily, times.dates.map(dateLabel));
   $('weekday-summary').textContent = $('day-summary').textContent = peakText(times.weekday, weekdays);
   $('hour-summary').textContent = peakText(times.hourly, hours.map((_, hour) => `${hour}:00–${hour}:59`));
+  // Thanh ngang dùng ngày nhiều đơn nhất làm mốc 100% chiều dài.
   const peak = Math.max(...times.weekday);
   $('week-bars').replaceChildren(...weekdays.map((weekday, index) => {
     const value = times.weekday[index];
@@ -310,16 +396,21 @@ function renderAnalysis() {
     wrapper.append(element('span', weekday), track, element('span', integer(value), 'week-value'));
     return wrapper;
   }));
+  // Mỗi biểu đồ nhận hai mảng cùng thứ tự là nhãn trục X và giá trị tương ứng.
   charts.month.set(times.months, times.monthly);
+  charts.daily.set(times.dates.map(dateLabel), times.daily);
   charts.day.set(weekdays, times.weekday);
   charts.hour.set(hours, times.hourly);
+  renderHeatmap(times.heatmap);
   renderProducts();
   if (state.productCode) loadProductDetail();
+  if (state.view === 'phan-cum') loadCustomerClusters();
   renderPairs();
   renderBasket();
   renderSearch();
   renderCustomerOptions();
   clearRecommendations();
+  refreshInsights();
 }
 
 function renderSearch() {
@@ -435,6 +526,7 @@ class Chart {
     this.kind = kind;
     this.labels = [];
     this.values = [];
+    // Vẽ lại khi khung đổi kích thước hoặc khi biểu đồ vừa được mở từ một mục khác.
     new ResizeObserver(() => this.draw()).observe(this.root);
     this.canvas.addEventListener('pointermove', (event) => this.hover(event));
     this.canvas.addEventListener('pointerleave', () => { this.tip.hidden = true; });
@@ -453,12 +545,14 @@ class Chart {
     const height = this.root.clientHeight;
     if (!width || !height || !this.values.length) return;
     const values = this.values;
+    // Tăng mật độ điểm ảnh của canvas để nét vẽ sắc trên màn hình có DPI cao.
     const scale = window.devicePixelRatio || 1;
     this.canvas.width = Math.round(width * scale);
     this.canvas.height = Math.round(height * scale);
     const context = this.canvas.getContext('2d');
     context.scale(scale, scale);
     context.font = '12px "Segoe UI", sans-serif';
+    // Chọn bước lưới dễ đọc và làm tròn giới hạn trục Y lên để chứa điểm cao nhất.
     const peak = Math.max(...values);
     const rough = Math.max(1, peak / 4);
     const magnitude = 10 ** Math.floor(Math.log10(rough));
@@ -472,6 +566,7 @@ class Chart {
     const slot = plotWidth / values.length;
     const x = (index) => this.kind === 'line' && values.length > 1
       ? left + 8 + index * (plotWidth - 16) / (values.length - 1) : left + slot * (index + 0.5);
+    // Trục Y của canvas tăng xuống dưới. Giá trị càng cao thì điểm càng gần mép trên.
     const y = (value) => bottom - value * (bottom - top) / maximum;
     this.points = values.map((value, index) => ({ x: x(index), y: y(value) }));
 
@@ -487,6 +582,7 @@ class Chart {
       context.fillText(integer(tick), left - 8, y(tick));
     }
 
+    // Đường thể hiện xu hướng theo tháng và tuần. Cột dùng cho các khung giờ và thứ.
     if (this.kind === 'line') this.drawLine(context, bottom, top);
     else {
       const barWidth = Math.min(56, slot * 0.62);
@@ -499,6 +595,7 @@ class Chart {
       });
     }
 
+    // Giảm số nhãn hiển thị khi khung hẹp. Các điểm dữ liệu vẫn được vẽ đầy đủ.
     const labelWidth = this.kind === 'line' ? 72 : (this.kind === 'day' ? 54 : 30);
     const interval = this.kind === 'day' ? 1 : Math.max(1, Math.ceil(values.length * labelWidth / plotWidth));
     context.fillStyle = '#536a64';
@@ -540,6 +637,7 @@ class Chart {
 
   hover(event) {
     if (!this.points?.length) return;
+    // Tìm điểm gần con trỏ theo trục X để hiện nhãn và số liệu của đúng mốc.
     let nearest = 0;
     for (let index = 1; index < this.points.length; index++) {
       if (Math.abs(this.points[index].x - event.offsetX) < Math.abs(this.points[nearest].x - event.offsetX)) nearest = index;
@@ -554,6 +652,7 @@ class Chart {
 
 const charts = {
   month: new Chart('month-chart', 'line'),
+  daily: new Chart('daily-chart', 'line'),
   detail: new Chart('detail-chart', 'line'),
   hour: new Chart('hour-chart', 'hour'),
   day: new Chart('day-chart', 'day'),
@@ -575,6 +674,8 @@ $('scope-form').addEventListener('submit', (event) => {
 $('reset').addEventListener('click', () => loadScope());
 $('product-metric').addEventListener('change', renderProducts);
 $('detail-metric').addEventListener('change', renderDetailChart);
+$('cluster-filter').addEventListener('change', renderClusterCustomers);
+$('cluster-customer-search').addEventListener('input', renderClusterCustomers);
 $('pair-minimum').addEventListener('input', renderPairs);
 $('product-search').addEventListener('input', renderSearch);
 $('product-search').addEventListener('keydown', (event) => {
@@ -597,5 +698,6 @@ for (const mode of document.querySelectorAll('input[name="mode"]')) {
 $('recommend-minimum').addEventListener('input', clearRecommendations);
 $('recommend-form').addEventListener('submit', recommend);
 
+initInsights();
 showPage();
 loadScope();

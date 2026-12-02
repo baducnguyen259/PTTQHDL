@@ -99,6 +99,24 @@ button { border: 1px solid transparent; border-radius: 8px; padding: 8px 13px; m
 .tall-chart { height: clamp(184px, 32vw, 270px); }
 .week-list { margin-top: 14px; display: grid; gap: 8px; }
 .week-row { display: grid; grid-template-columns: 58px minmax(0, 1fr) 44px; gap: 8px; align-items: center; color: var(--muted); font-size: .79rem; }
+.cluster-bars { list-style: none; padding: 0; }
+.cluster-bars .week-row { grid-template-columns: 45px minmax(0, 1fr) 58px; }
+.cluster-controls { display: flex; flex-wrap: wrap; align-items: center; gap: 10px 16px; padding: 0 17px 15px; }
+.cluster-controls input { width: min(42vw, 180px); }
+.cluster-guide summary { color: var(--accent); font-weight: 650; cursor: pointer; }
+.insight-stack { display: grid; gap: 15px; }
+.insight-links { display: flex; flex-wrap: wrap; gap: 8px 14px; }
+.ranking-bars { list-style: none; padding: 0 17px 16px; }
+.ranking-bars .week-row { grid-template-columns: minmax(0, 1.3fr) minmax(38px, 1fr) minmax(44px, auto); }
+.ranking-bars a { word-break: break-word; }
+.ranking-bars .loss-bar { background: #aa4d41; }
+.heatmap-table { min-width: 1040px; font-size: .76rem; }
+.heatmap-table th, .heatmap-table td { padding: 7px 4px; text-align: center; }
+.heatmap-table th:first-child { position: sticky; left: 0; z-index: 2; min-width: 68px; }
+.heatmap-table td { font-variant-numeric: tabular-nums; }
+.network { height: clamp(240px, 36vw, 360px); margin-top: 8px; }
+.network canvas { display: block; width: 100%; height: 100%; }
+.network-pairs { display: grid; gap: 6px; padding-left: 22px; font-size: .85rem; }
 .week-value { text-align: right; font-variant-numeric: tabular-nums; color: var(--ink); }
 .track { background: #edf4f0; height: 8px; border-radius: 8px; }
 .track span { display: block; height: 100%; border-radius: inherit; background: #7dbca5; }

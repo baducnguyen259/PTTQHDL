@@ -2,9 +2,12 @@ from dataclasses import asdict
 from datetime import date
 from functools import lru_cache
 
-from flask import Flask, jsonify, render_template, request
+from flask import Flask, Response, jsonify, render_template, request
 import pandas as pd
 
+from basket_rules import apriori_rules
+from customer_clustering import cluster_customers
+from order_features import SEASONS, category_breakdown, order_features, product_categories, repeat_profiles
 from retail_analysis import PurchaseAnalysis, load_data
 
 
@@ -14,6 +17,7 @@ app.json.ensure_ascii = False
 
 @lru_cache(maxsize=1)
 def retail_data():
+    # Tái sử dụng dữ liệu đã làm sạch khi người dùng mở trang hoặc đổi bộ lọc.
     return load_data()
 
 
@@ -22,9 +26,32 @@ def scoped_analysis(start, end, country):
     return PurchaseAnalysis(retail_data(), start, end, country)
 
 
+@lru_cache(maxsize=4)
+def scoped_clusters(start, end, country):
+    sales = retail_data().sales_in_scope(start, end, country)
+    return cluster_customers(sales, end)
+
+
+@lru_cache(maxsize=1)
+def categories():
+    return product_categories(retail_data().names)
+
+
+@lru_cache(maxsize=3)
+def scoped_order_data(start, end, country):
+    sales = retail_data().sales_in_scope(start, end, country)
+    return order_features(sales), category_breakdown(sales, categories()), repeat_profiles(sales)
+
+
+@lru_cache(maxsize=8)
+def scoped_basket_rules(scope, support, confidence):
+    return apriori_rules(scoped_analysis(*scope), support, confidence)
+
+
 @lru_cache(maxsize=8)
 def previous_period(start, end, country):
     data = retail_data()
+    # Lấy kỳ liền trước cùng số ngày và cùng bộ lọc quốc gia. Cần đủ dữ liệu cho cả kỳ.
     previous_end = start - pd.Timedelta(days=1)
     previous_start = previous_end - (end - start)
     if previous_start < data.date_range[0]:
@@ -90,7 +117,9 @@ def analysis():
     scope = read_scope()
     result = scoped_analysis(*scope)
     previous, previous_orders = previous_period(*scope)
+    # Trả nhãn tháng và số đơn dưới dạng mảng JSON để JavaScript đưa vào biểu đồ.
     monthly, weekday, hourly = result.time_counts()
+    daily = result.daily_counts()
     return jsonify(
         bounds={"start": earliest.date().isoformat(), "end": latest.date().isoformat()},
         scope={"start": result.start.date().isoformat(), "end": result.end.date().isoformat(), "country": result.country},
@@ -98,6 +127,8 @@ def analysis():
         countries=data.countries,
         raw_count=data.raw_count,
         matched_cancellations=data.matched_cancellations,
+        partial_return_lines=data.partial_return_lines,
+        unmatched_returns=data.unmatched_returns,
         metrics={
             "orders": result.order_count, "products": len(result.products), "customers": int(result.customer_count),
             "value": result.total_value, "lines": len(result.lines),
@@ -110,6 +141,8 @@ def analysis():
         times={
             "months": [period.strftime("%m/%Y") for period in monthly.index],
             "monthly": monthly.tolist(), "weekday": weekday.tolist(), "hourly": hourly.tolist(),
+            "dates": daily.index.strftime("%Y-%m-%d").tolist(), "daily": daily.tolist(),
+            "heatmap": result.hour_heatmap().tolist(),
         },
         pairs=[asdict(pair) for pair in result.top_pairs(min_orders=1)],
     )
@@ -124,12 +157,73 @@ def product_detail(code):
     result = scoped_analysis(*scope)
     previous, previous_orders = previous_period(*scope)
     related = result.recommendations([code], limit=5)
+    # Tổng số đơn của từng kỳ là mẫu số để tính tỷ lệ đơn có sản phẩm này.
     return jsonify(
         **result.product_details(code),
+        category=categories()[code],
         scope_orders=result.order_count,
         previous={**previous, "product_orders": int(previous_orders.get(code, 0))} if previous is not None else None,
         related=[{**asdict(rule), "name": result.names[rule.second]} for rule in related],
     )
+
+
+@app.get("/api/orders")
+def order_analysis():
+    orders, breakdown, repeat = scoped_order_data(*read_scope())
+    by_season = orders.groupby("season").agg(orders=("invoice", "size"), value=("total_value", "sum"))
+    seasons = by_season.reindex(SEASONS, fill_value=0).rename_axis("season").reset_index()
+    return jsonify(
+        count=len(orders), orders=orders.head(25).to_dict("records"),
+        categories=breakdown, seasons=seasons.to_dict("records"),
+        repeat=repeat.to_dict("records"),
+    )
+
+
+def csv_response(frame, filename):
+    def chunks():
+        yield "\ufeff"
+        for start in range(0, max(len(frame), 1), 10000):
+            yield frame.iloc[start:start + 10000].to_csv(
+                index=False, header=start == 0, date_format="%Y-%m-%dT%H:%M:%S", float_format="%.4f",
+            )
+    return Response(chunks(), content_type="text/csv; charset=utf-8", headers={
+        "Content-Disposition": f'attachment; filename="{filename}"',
+    })
+
+
+@app.get("/api/orders.csv")
+def orders_csv():
+    orders, _, _ = scoped_order_data(*read_scope())
+    return csv_response(orders, "orders.csv")
+
+
+@app.get("/api/repeat-customers.csv")
+def repeat_customers_csv():
+    _, _, repeat = scoped_order_data(*read_scope())
+    return csv_response(repeat, "repeat-customers.csv")
+
+
+@app.get("/api/clean-transactions.csv")
+def clean_transactions_csv():
+    sales = retail_data().sales_in_scope(*read_scope())
+    lines = sales.assign(
+        Description=sales["StockCode"].map(retail_data().names),
+        Category=sales["StockCode"].map(categories()),
+        OrderDate=sales["InvoiceDate"].dt.strftime("%Y-%m-%d"),
+    )
+    return csv_response(lines, "clean-transactions.csv")
+
+
+@app.get("/api/basket-rules")
+def basket_rules():
+    try:
+        support = float(request.args.get("support", "1"))
+        confidence = float(request.args.get("confidence", "30"))
+        if not (0.5 <= support <= 100 and 0 <= confidence <= 100):
+            raise ValueError
+    except ValueError as error:
+        raise ValueError("Support phải từ 0,5% đến 100%. Confidence phải từ 0% đến 100%.") from error
+    return jsonify(scoped_basket_rules(read_scope(), support / 100, confidence / 100))
 
 
 @app.get("/api/recommendations")
@@ -157,6 +251,31 @@ def recommendations():
 
     rules = result.recommendations(seeds, excluded=excluded, min_orders=minimum)
     return jsonify(history=history, rules=[asdict(rule) for rule in rules])
+
+
+@app.get("/api/customer-clusters")
+def customer_clusters():
+    start, end, country = read_scope()
+    clusters, profiles = scoped_clusters(start, end, country)
+    return jsonify(
+        reference_date=end.date().isoformat(),
+        clusters=clusters,
+        customers=profiles.to_dict("records"),
+    )
+
+
+@app.get("/api/customer-clusters.csv")
+def customer_clusters_csv():
+    _, profiles = scoped_clusters(*read_scope())
+    columns = ["customer", "cluster", "last_purchase", "recency", "frequency", "monetary_gbp"]
+    csv = profiles.rename(columns={"monetary": "monetary_gbp"}).to_csv(
+        index=False, columns=columns, float_format="%.2f",
+    )
+    return Response(
+        csv.encode("utf-8-sig"),
+        content_type="text/csv; charset=utf-8",
+        headers={"Content-Disposition": 'attachment; filename="customer-clusters.csv"'},
+    )
 
 
 if __name__ == "__main__":

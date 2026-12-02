@@ -6,6 +6,7 @@
   <meta name="description" content="Phân tích lịch sử đơn hàng và gợi ý sản phẩm với dữ liệu Online Retail.">
   <title>Online Retail · Phân tích mua hàng</title>
   <link rel="stylesheet" href="{{ url_for('static', filename='style.css') }}">
+  <script src="{{ url_for('static', filename='insights.js') }}" defer></script>
   <script src="{{ url_for('static', filename='app.js') }}" defer></script>
 </head>
 <body>
@@ -20,9 +21,11 @@
     </div>
     <nav aria-label="Các mục phân tích">
       <a href="#tong-quan" data-nav="tong-quan"><span class="nav-icon" aria-hidden="true">▦</span>Tổng quan</a>
+      <a href="#don-hang" data-nav="don-hang"><span class="nav-icon" aria-hidden="true">▤</span>Đơn hàng và mua lại</a>
       <a href="#thoi-diem" data-nav="thoi-diem"><span class="nav-icon" aria-hidden="true">◷</span>Thời điểm mua</a>
       <a href="#mua-cung" data-nav="mua-cung"><span class="nav-icon" aria-hidden="true">⋈</span>Mua cùng nhau</a>
       <a href="#goi-y" data-nav="goi-y"><span class="nav-icon" aria-hidden="true">✧</span>Gợi ý sản phẩm</a>
+      <a href="#phan-cum" data-nav="phan-cum"><span class="nav-icon" aria-hidden="true">◉</span>Phân cụm khách hàng</a>
     </nav>
     <footer class="sidebar-source">
       <span>DỮ LIỆU GIAO DỊCH</span>
@@ -75,6 +78,7 @@
           <div><h2>20 sản phẩm dẫn đầu</h2><p id="product-comparison">Chọn tên sản phẩm để xem chi tiết.</p></div>
           <label class="inline-label">Xếp theo<select id="product-metric"><option value="orders">Số đơn</option><option value="units">Số lượng bán</option><option value="growth" id="product-growth" disabled>Mức tăng tỷ lệ đơn</option></select></label>
         </header>
+        <ul class="week-list ranking-bars" id="product-ranking" aria-label="Biểu đồ thanh 10 sản phẩm dẫn đầu"></ul>
         <div class="table-scroll" tabindex="0" aria-label="Bảng sản phẩm dẫn đầu">
           <table class="wide-table"><thead><tr><th scope="col">Hạng</th><th scope="col">Sản phẩm</th><th scope="col">Mã hàng</th><th scope="col" class="num">Số đơn</th><th scope="col" class="num">Số lượng</th><th scope="col" class="num">Tỷ lệ đơn</th><th scope="col" class="num">So với kỳ trước (điểm %)</th></tr></thead><tbody id="product-rows"></tbody></table>
         </div>
@@ -118,7 +122,54 @@
       </div>
     </section>
 
+    <section data-page="don-hang" hidden>
+      <p id="order-status" class="status" role="status">Đang tổng hợp đơn hàng…</p>
+      <div id="order-content" class="insight-stack" hidden>
+        <article class="card table-card">
+          <header class="card-head">
+            <div><h2>Đặc trưng từng đơn</h2><p>Hiển thị tối đa 25 đơn gần nhất. CSV xuất toàn bộ đơn trong bộ lọc.</p></div>
+            <div class="insight-links"><a class="guide-link" id="order-download">Tải CSV đơn hàng</a><a class="guide-link" id="transaction-download">Tải CSV giao dịch sạch</a></div>
+          </header>
+          <div class="table-scroll" tabindex="0" aria-label="Bảng đặc trưng đơn hàng">
+            <table class="wide-table"><thead><tr><th scope="col">Hóa đơn</th><th scope="col">Mã khách</th><th scope="col">Ngày ISO</th><th scope="col">Giờ</th><th scope="col">Thứ</th><th scope="col">Tháng</th><th scope="col">Mùa</th><th scope="col" class="num">Số lượng</th><th scope="col" class="num">Số mã hàng</th><th scope="col" class="num">Tổng giá trị</th></tr></thead><tbody id="order-rows"></tbody></table>
+          </div>
+        </article>
+        <article class="card table-card">
+          <header class="card-head"><div><h2>Nhóm sản phẩm ưa chuộng</h2><p>Danh mục suy ra từ mô tả sản phẩm. Một đơn có thể thuộc nhiều nhóm.</p></div></header>
+          <div class="table-scroll" tabindex="0" aria-label="Bảng danh mục sản phẩm">
+            <table><thead><tr><th scope="col">Danh mục</th><th scope="col" class="num">Số đơn</th><th scope="col" class="num">Số mã hàng</th><th scope="col" class="num">Số lượng</th><th scope="col" class="num">Giá trị bán</th></tr></thead><tbody id="category-rows"></tbody></table>
+          </div>
+        </article>
+        <article class="card table-card">
+          <header class="card-head"><div><h2>Mua hàng theo mùa</h2><p>Xuân tháng 3–5, Hạ tháng 6–8, Thu tháng 9–11, Đông tháng 12–2.</p></div></header>
+          <div class="table-scroll" tabindex="0" aria-label="Thống kê mua hàng theo mùa">
+            <table><thead><tr><th scope="col">Mùa</th><th scope="col" class="num">Số đơn</th><th scope="col" class="num">Giá trị bán</th></tr></thead><tbody id="season-rows"></tbody></table>
+          </div>
+        </article>
+        <article class="card table-card">
+          <header class="card-head">
+            <div><h2>Mua lại theo khách hàng</h2><p>Mua lại tính từ đơn thứ hai trong kỳ. Mã mua lại xuất hiện trong ít nhất hai đơn của khách.</p></div>
+            <a class="guide-link" id="repeat-download">Tải CSV mua lại</a>
+          </header>
+          <div class="cluster-controls"><label class="inline-label">Mã khách<input id="repeat-search" type="search" autocomplete="off" placeholder="Ví dụ 17850"></label><p class="secondary" id="repeat-status" role="status"></p></div>
+          <div class="table-scroll" tabindex="0" aria-label="Mua lại theo khách hàng">
+            <table><thead><tr><th scope="col">Mã khách</th><th scope="col" class="num">Tổng số đơn</th><th scope="col" class="num">Đơn mua lại</th><th scope="col" class="num">Tỷ lệ đơn mua lại</th><th scope="col" class="num">Mã mua lại</th></tr></thead><tbody id="repeat-rows"></tbody></table>
+          </div>
+        </article>
+      </div>
+    </section>
+
     <section data-page="thoi-diem" hidden>
+      <article class="card table-card time-card">
+        <header class="card-head"><div><h2>Heatmap số đơn theo thứ và giờ</h2><p>Ô đậm hơn có nhiều đơn hơn trong bộ lọc.</p></div></header>
+        <div class="table-scroll" tabindex="0" aria-label="Lưới số đơn theo thứ và giờ">
+          <table id="hour-heatmap" class="heatmap-table"></table>
+        </div>
+      </article>
+      <article class="card chart-card time-card">
+        <header><h2 id="daily-title">Số đơn theo ngày lịch</h2><p id="daily-summary"></p></header>
+        <div class="chart tall-chart" id="daily-chart" role="img" aria-labelledby="daily-title"><canvas></canvas><output class="chart-tip" hidden></output></div>
+      </article>
       <article class="card chart-card time-card">
         <header><h2>Số đơn theo giờ</h2><p id="hour-summary">Các khung giờ đặt hàng trong ngày</p></header>
         <div class="chart tall-chart" id="hour-chart" role="img" aria-labelledby="hour-summary"><canvas></canvas><output class="chart-tip" hidden></output></div>
@@ -131,6 +182,24 @@
     </section>
 
     <section data-page="mua-cung" hidden>
+      <article class="card table-card time-card">
+        <header class="card-head"><div><h2>Luật kết hợp Apriori</h2><p>Xét tập tối đa 3 sản phẩm và ít nhất 2 đơn. Confidence lọc theo chiều A → B.</p></div></header>
+        <form id="apriori-form" class="cluster-controls">
+          <label class="inline-label">Support tối thiểu (%)<input id="apriori-support" type="number" min="0.5" max="100" step="0.1" value="1" required></label>
+          <label class="inline-label">Confidence tối thiểu (%)<input id="apriori-confidence" type="number" min="0" max="100" step="1" value="30" required></label>
+          <button type="submit" class="quiet">Tính luật</button>
+          <p id="apriori-status" class="secondary" role="status"></p>
+        </form>
+        <div class="table-scroll" tabindex="0" aria-label="Luật kết hợp Apriori">
+          <table class="wide-table"><thead><tr><th scope="col">Vế A</th><th scope="col">Vế B</th><th scope="col" class="num">Số đơn</th><th scope="col" class="num">Support</th><th scope="col" class="num">Confidence</th><th scope="col" class="num">Lift</th></tr></thead><tbody id="apriori-rows"></tbody></table>
+        </div>
+      </article>
+      <article class="card chart-card time-card">
+        <header><h2>Mạng lưới sản phẩm mua cùng</h2><p id="network-note">Các cặp phổ biến theo ngưỡng Support. Đường dày hơn biểu thị nhiều đơn mua cùng hơn.</p></header>
+        <div id="basket-network" class="network" hidden><canvas role="img" aria-label="Sơ đồ các mã hàng thường mua cùng"></canvas></div>
+        <p id="network-empty" class="secondary" hidden>Không có cặp sản phẩm đạt ngưỡng Support.</p>
+        <details id="network-list" class="detail-week-table" hidden><summary>Xem danh sách cặp và số đơn</summary><ul id="network-pairs" class="network-pairs"></ul></details>
+      </article>
       <article class="card table-card">
         <header class="card-head">
           <div><h2>Cặp sản phẩm dẫn đầu</h2><p id="pair-count">Xếp theo số đơn có cả hai sản phẩm.</p></div>
@@ -182,6 +251,42 @@
         </dl>
         <p class="guide-note">Ứng dụng xếp hạng gợi ý theo Confidence của chiều từ sản phẩm đang xét đến sản phẩm được đề xuất.</p>
       </article>
+    </section>
+
+    <section data-page="phan-cum" hidden>
+      <p id="cluster-status" class="status" role="status">Đang tải phân cụm khách hàng…</p>
+      <div id="cluster-content" hidden>
+        <div class="overview-grid">
+          <article class="card table-card">
+            <header class="card-head"><div><h2>Đặc điểm từng cụm</h2><p>Giá trị trung vị của ba chỉ số RFM.</p></div></header>
+            <div class="table-scroll" tabindex="0" aria-label="Chỉ số RFM theo cụm">
+              <table><thead><tr><th scope="col">Cụm</th><th scope="col" class="num">Số khách</th><th scope="col" class="num">Ngày từ lần mua cuối</th><th scope="col" class="num">Số đơn</th><th scope="col" class="num">Giá trị mua</th></tr></thead><tbody id="cluster-rows"></tbody></table>
+            </div>
+          </article>
+          <article class="card chart-card">
+            <header><h2>Tỷ trọng khách theo cụm</h2><p>Trên tổng số khách có mã trong bộ lọc.</p></header>
+            <ul class="week-list cluster-bars" id="cluster-bars"></ul>
+          </article>
+        </div>
+        <article class="card table-card">
+          <header class="card-head">
+            <div><h2>Khách hàng trong từng cụm</h2><p id="cluster-customer-status" role="status"></p></div>
+            <a class="guide-link" id="cluster-download" download="customer-clusters.csv">Tải toàn bộ CSV</a>
+          </header>
+          <div class="cluster-controls">
+            <label class="inline-label">Cụm<select id="cluster-filter"></select></label>
+            <label class="inline-label">Mã khách<input id="cluster-customer-search" type="search" autocomplete="off" placeholder="Ví dụ 17850"></label>
+          </div>
+          <div class="table-scroll" tabindex="0" aria-label="Kết quả phân cụm theo khách">
+            <table><thead><tr><th scope="col">Mã khách</th><th scope="col">Cụm</th><th scope="col">Lần mua cuối</th><th scope="col" class="num">Ngày từ lần mua cuối</th><th scope="col" class="num">Số đơn</th><th scope="col" class="num">Giá trị mua</th></tr></thead><tbody id="cluster-customer-rows"></tbody></table>
+          </div>
+        </article>
+        <details class="card metric-guide cluster-guide">
+          <summary>Cách tính RFM và phân cụm</summary>
+          <p><strong>Recency</strong> là số ngày từ lần mua cuối đến ngày kết thúc bộ lọc. <strong>Frequency</strong> là số hóa đơn riêng biệt. <strong>Monetary</strong> là tổng giá trị hàng bán của khách trong kỳ.</p>
+          <p>K-means dùng ba chỉ số đã biến đổi log và chuẩn hóa. Mỗi bộ lọc tạo lại tối đa 4 cụm, đánh số theo giá trị mua trung vị giảm dần. Khi ít hồ sơ khác nhau, số cụm có thể nhỏ hơn 4.</p>
+        </details>
+      </div>
     </section>
 
     <section data-page="goi-y" hidden>
